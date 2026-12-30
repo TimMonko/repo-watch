@@ -85,7 +85,10 @@ filterBy:{{since:$since}}){{pageInfo{{hasNextPage endCursor}} nodes{{{ITEM}}}}}}
 PULLS = f"""query($org:String!,$repo:String!,$after:String){{
 repository(owner:$org,name:$repo){{items:pullRequests(states:OPEN,first:50,after:$after,
 orderBy:{{field:UPDATED_AT,direction:DESC}}){{pageInfo{{hasNextPage endCursor}}
-nodes{{isDraft {ITEM}
+nodes{{isDraft mergeable {ITEM}
+commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}
+opinions:latestOpinionatedReviews(first:20){{nodes{{state submittedAt
+ authorAssociation author{{login __typename}}}}}}
 reviews(last:10){{nodes{{submittedAt authorAssociation author{{login __typename}}}}}}}}}}}}}}"""
 
 
@@ -277,6 +280,27 @@ def from_team(event: dict, maintainers: set[str]) -> bool:
     return event["authorAssociation"] in TEAM or login in maintainers
 
 
+def approved_since(pull: dict, maintainers: set[str]) -> str | None:
+    """Date of a maintainer's approval that nobody on the team objects to."""
+    if pull.get("isDraft", True):  # issues have no isDraft
+        return None
+    team = [o for o in pull["opinions"]["nodes"] if from_team(o, maintainers)]
+    if any(o["state"] == "CHANGES_REQUESTED" for o in team):
+        return None
+    dates = [o["submittedAt"][:10] for o in team if o["state"] == "APPROVED"]
+    return min(dates, default=None)
+
+
+def obstacles(pull: dict) -> str:
+    """What stands between an approved PR and merging, to put after its title."""
+    found = ["conflicts"] if pull["mergeable"] == "CONFLICTING" else []
+    for node in pull["commits"]["nodes"]:
+        rollup = node["commit"]["statusCheckRollup"]
+        if rollup and rollup["state"] in ("FAILURE", "ERROR"):
+            found.append("CI failing")
+    return f" ({', '.join(found)})" if found else ""
+
+
 def waiting_since(item: dict, maintainers: set[str]) -> str | None:
     """Date of the last word if someone outside the team had it, else None."""
     if item.get("isDraft"):
@@ -413,6 +437,9 @@ def flags(repo: dict, config: dict, milestone: dict | None, today: dt.date) -> l
         text = f"{plural(len(repo['failing']), 'failing check')} on {repo['branch']}"
         url = f"{repo['url']}/commits/{repo['branch']}"
         add("ci", text, url, links=repo["failing"])
+    if approved := repo["approved"]:
+        text = f"{plural(len(approved), 'approved PR')} not merged"
+        add("approved", text, f"{repo['url']}/pulls", approved[0]["date"], approved)
     limit = config["waiting"]["after_days"]
     late = [w for w in repo["waiting"] if days(w["date"], today) > limit]
     if late:
@@ -466,11 +493,13 @@ def collect_repo(
                 break
             page += 1
 
-    waiting = []
+    waiting, approved = [], []
     for item in gh.open_items(node["nameWithOwner"], since):
         title = f"#{item['number']} {item['title']}"
         link = {"title": title, "url": item["url"]}
-        if (date := waiting_since(item, team)) and (
+        if date := approved_since(item, team):
+            approved.append({"date": date, **link, "title": title + obstacles(item)})
+        elif (date := waiting_since(item, team)) and (
             not since or item["updatedAt"] > since
         ):
             waiting.append({"date": date, **link})
@@ -493,6 +522,7 @@ def collect_repo(
         "ci": ci_state(rollup),
         "failing": failing_checks(rollup),
         "waiting": sorted(waiting, key=lambda w: w["date"]),
+        "approved": sorted(approved, key=lambda a: a["date"]),
         "bugs": node["bugs"]["totalCount"],
         "bug_list": [
             {"title": f"#{b['number']} {b['title']}", "url": b["url"]}

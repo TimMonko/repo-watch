@@ -27,7 +27,7 @@ def repo(**extra):
         name="pkg", url="https://github.com/o/pkg", branch="main", tag="v1.0",
         pypi={"name": "pkg", "version": "1.0", "date": "2026-06-01", "requires": []},
         conda="1.0", conda_behind=None, unreleased=[], compare_url="https://x", merged=None, issues=0,
-        pulls=0, ci="success", failing=[], waiting=[], bugs=0, bug_list=[],
+        pulls=0, ci="success", failing=[], waiting=[], approved=[], bugs=0, bug_list=[],
         count_only=False, pins=[], flags=[],
     )  # fmt: skip
     return base | extra
@@ -191,3 +191,21 @@ def test_settings_match_the_schema_and_reject_typos():
     for bad in ({}, {"org": "o", "typo": 1}, {"org": "o", "waiting": {"typo": 1}}):
         with pytest.raises(ValueError):
             rw.settings(bad)
+
+
+def test_approved_since():
+    def pull(*reviews, draft=False):
+        opinions = [
+            event("", login)
+            | {"state": state, "submittedAt": f"2027-01-0{day}T00:00:00Z"}
+            for login, state, day in reviews
+        ]
+        return item(isDraft=draft, opinions={"nodes": opinions})
+
+    yes = ("boss", "APPROVED", 2)
+    assert rw.approved_since(pull(yes), {"boss"}) == "2027-01-02"
+    assert rw.approved_since(pull(yes, draft=True), {"boss"}) is None
+    assert rw.approved_since(pull(yes), set()) is None  # not a maintainer
+    no = ("jefe", "CHANGES_REQUESTED", 3)
+    assert rw.approved_since(pull(yes, no), {"boss", "jefe"}) is None
+    assert rw.approved_since(item(), {"boss"}) is None  # an issue
