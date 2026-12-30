@@ -23,6 +23,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,10 +33,20 @@ DEFAULTS = {
     "org": "",
     "repos": [],
     "exclude": [],
+    "releases": {
+        "after_days": 30,
+        "after_commits": 10,
+        "before_milestone_of": "",
+        "days_before": 14,
+        "accepts_newest": [],
+    },
     "conda-forge": {"flag": True, "after_days": 3},
     "pypi_names": {},
     "links": {},
 }
+# Bots that use an ordinary user account; GitHub marks the others itself.
+BOTS = {"napari-bot", "napari-update-bot", "codecov", "conda-forge-admin",
+        "pre-commit-ci", "dependabot", "github-actions"}  # fmt: skip
 
 REPO = """fragment Repo on Repository{name nameWithOwner url
 issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount}
@@ -157,6 +169,7 @@ def pypi_info(name: str, repo_url: str | None) -> dict | None:
         "version": version,
         "date": dates[version][:10],
         "dates": {v: date[:10] for v, date in dates.items()},
+        "requires": data["info"].get("requires_dist") or [],
     }
 
 
@@ -185,6 +198,27 @@ def newest(versions) -> str | None:
 
 def days(date: str, today: dt.date) -> int:
     return (today - dt.date.fromisoformat(date[:10])).days
+
+
+def is_bot(login: str | None, kind: str | None = None) -> bool:
+    login = login or ""
+    return kind == "Bot" or login.endswith("[bot]") or login in BOTS
+
+
+def human_commits(commits: list[dict]) -> list[dict]:
+    found = []
+    for item in commits:
+        author = item.get("author") or {}
+        login = author.get("login") or item["commit"]["author"]["name"]
+        if not is_bot(login, author.get("type")):
+            found.append(
+                {
+                    "date": item["commit"]["committer"]["date"][:10],
+                    "title": item["commit"]["message"].split("\n")[0],
+                    "url": item["html_url"],
+                }
+            )
+    return sorted(found, key=lambda c: c["date"])
 
 
 def failing_checks(rollup: dict | None) -> list[dict]:
@@ -222,6 +256,28 @@ def ci_state(rollup: dict | None) -> str | None:
     return state
 
 
+def excluded_pins(requires: list[str], latest: dict[str, str]) -> list[str]:
+    """Requirements that shut out the newest release of one of our packages."""
+    bad = []
+    for text in requires:
+        requirement = Requirement(text)
+        version = latest.get(canonicalize_name(requirement.name))
+        if version and not requirement.specifier.contains(version):
+            bad.append(f"{requirement.name}{requirement.specifier} (newest: {version})")
+    return bad
+
+
+def next_milestone(milestones: list[dict], today: dt.date) -> dict | None:
+    """The first open milestone with a due date that isn't long past."""
+    dated = [
+        {"title": m["title"], "due": m["due_on"][:10], "open": m["open_issues"],
+         "url": m["html_url"], "days": -days(m["due_on"], today)}
+        for m in milestones if m["due_on"]
+    ]  # fmt: skip
+    current = [m for m in dated if m["days"] >= -30]
+    return min(current, key=lambda m: m["due"], default=None)
+
+
 def settings(given: dict) -> dict:
     """`given` over the defaults; a setting that doesn't exist is an error."""
     config = {}
@@ -243,7 +299,11 @@ def settings(given: dict) -> dict:
     return config
 
 
-def flags(repo: dict, config: dict) -> list:
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'s' * (count != 1)}"
+
+
+def flags(repo: dict, config: dict, milestone: dict | None, today: dt.date) -> list:
     """Reasons to look at `repo`: what, since when, and the links behind it."""
     found = []
 
@@ -252,7 +312,23 @@ def flags(repo: dict, config: dict) -> list:
             {"kind": kind, "text": text, "url": url, "since": since, "links": [*links]}
         )
 
-    pypi = repo["pypi"]
+    rules = config["releases"]
+    pypi, commits = repo["pypi"], repo["unreleased"]
+    if pypi and repo["tag"] and commits:
+        since = commits[0]["date"]
+        soon = milestone and milestone["days"] <= rules["days_before"]
+        if (
+            days(since, today) > rules["after_days"]
+            or len(commits) >= rules["after_commits"]
+            or (soon and repo["name"] != rules["before_milestone_of"])
+        ):
+            text = f"{plural(len(commits), 'unreleased commit')} since {repo['tag']}"
+            add("release", text, repo["compare_url"], since, commits)
+    if pypi and repo["tag"] and Version(pypi["version"]) < Version(repo["tag"]):
+        text = f"Tag {repo['tag']} is not on PyPI, which has {pypi['version']}"
+        add("release", text, f"https://pypi.org/project/{pypi['name']}/")
+    for text in repo["pins"]:
+        add("pins", text, repo["url"])
     if repo["conda_behind"] and config["conda-forge"]["flag"]:
         text = f"{repo['conda']} on conda-forge, {pypi['version']} on PyPI"
         feedstock = f"https://github.com/conda-forge/{pypi['name'].lower()}-feedstock"
@@ -278,6 +354,18 @@ def collect_repo(gh: GitHub, node: dict, config: dict, today: dt.date) -> dict:
     conda = conda_version(pypi["name"]) if pypi else None
     behind = behind_since(conda, pypi["dates"]) if pypi else None
     late = behind and days(behind, today) > config["conda-forge"]["after_days"]
+    commits, compare_url = [], ""
+    if tag and branch:
+        compare_url = f"{node['url']}/compare/{tag}...{branch}"
+        page = 1
+        while True:
+            reply = gh.rest(
+                f"repos/{node['nameWithOwner']}/compare/{tag}...{branch}?per_page=100&page={page}"
+            )
+            commits += reply["commits"]
+            if len(commits) >= reply["total_commits"] or not reply["commits"]:
+                break
+            page += 1
 
     rollup = (ref.get("target") or {}).get("statusCheckRollup")
     merged = [m["mergedAt"][:10] for m in node["merged"]["nodes"]]
@@ -289,16 +377,43 @@ def collect_repo(gh: GitHub, node: dict, config: dict, today: dt.date) -> dict:
         "pypi": pypi,
         "conda": conda,
         "conda_behind": behind if late else None,
+        "unreleased": human_commits(commits),
+        "compare_url": compare_url,
         "merged": max(merged, default=None),
         "issues": node["issues"]["totalCount"],
         "pulls": node["pullRequests"]["totalCount"],
         "ci": ci_state(rollup),
+        "main_requires": project.get("project", {}).get("dependencies", []),
+        "pins": [],
     }
+
+
+def add_pins(repos: list[dict], names: list[str]) -> None:
+    latest = {
+        canonicalize_name(r["pypi"]["name"]): r["pypi"]["version"]
+        for r in repos
+        if r["pypi"]
+    }
+    for repo in repos:
+        if repo["name"] in names and repo["pypi"]:
+            main = excluded_pins(repo["main_requires"], latest)
+            released = excluded_pins(repo["pypi"]["requires"], latest)
+            repo["pins"] = [f"main excludes {text}" for text in main]
+            repo["pins"] += [
+                f"release {repo['pypi']['version']} excludes {text}"
+                for text in released
+                if text not in main
+            ]
 
 
 def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
     config = settings(tomllib.loads(path.read_text(encoding="utf-8")))
     org = config["org"]
+
+    milestone = None
+    if name := config["releases"]["before_milestone_of"]:
+        found = gh.rest(f"repos/{org}/{name}/milestones?per_page=100")
+        milestone = next_milestone(found, today)
 
     nodes = gh.repos(org, config["repos"])
     nodes = [node for node in nodes if node["name"] not in config["exclude"]]
@@ -306,22 +421,28 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
         repos = list(
             pool.map(lambda node: collect_repo(gh, node, config, today), nodes)
         )
+    add_pins(repos, config["releases"]["accepts_newest"])
     for repo in repos:
-        repo["flags"] = flags(repo, config)
+        repo["flags"] = flags(repo, config, milestone, today)
 
     now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-    fields = ["name", "url", "tag", "conda", "conda_behind",
+    fields = ["name", "url", "tag", "conda", "conda_behind", "compare_url",
               "merged", "issues", "pulls", "ci", "flags"]  # fmt: skip
     return {
         "org": org,
         "generated": now,
         "today": today.isoformat(),
         "links": config["links"],
+        "milestone": milestone,
+        "release_window": bool(
+            milestone and milestone["days"] <= config["releases"]["days_before"]
+        ),
         "repos": [
             {key: repo[key] for key in fields}
             | {
                 "pypi": repo["pypi"]
                 and {key: repo["pypi"][key] for key in ("name", "version", "date")},
+                "unreleased": len(repo["unreleased"]) if repo["tag"] else None,
             }
             for repo in sorted(repos, key=lambda r: r["name"].lower())
         ],

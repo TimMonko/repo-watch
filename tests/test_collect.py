@@ -12,16 +12,22 @@ TODAY = dt.date(2027, 1, 12)
 def repo(**extra):
     base = dict(
         name="pkg", url="https://github.com/o/pkg", branch="main", tag="v1.0",
-        pypi={"name": "pkg", "version": "1.0", "date": "2026-06-01"},
-        conda="1.0", conda_behind=None, merged=None, issues=0,
-        pulls=0, ci="success", flags=[],
+        pypi={"name": "pkg", "version": "1.0", "date": "2026-06-01", "requires": []},
+        conda="1.0", conda_behind=None, unreleased=[], compare_url="https://x", merged=None, issues=0,
+        pulls=0, ci="success", pins=[], flags=[],
     )  # fmt: skip
     return base | extra
 
 
-def kinds(repo, **given):
-    config = rw.settings({"org": "o", **given})
-    return [f["kind"] for f in rw.flags(repo, config)]
+def commit(date):
+    return {"date": date, "title": "fix", "url": "https://x"}
+
+
+def kinds(repo, milestone=None, **given):
+    config = rw.settings(
+        {"org": "o", "releases": {"before_milestone_of": "napari"}, **given}
+    )
+    return [f["kind"] for f in rw.flags(repo, config, milestone, TODAY)]
 
 
 def test_newest_is_by_version_and_skips_prereleases_and_odd_tags():
@@ -29,6 +35,41 @@ def test_newest_is_by_version_and_skips_prereleases_and_odd_tags():
         rw.newest(["v0.9.0", "v0.12.0", "v1.0.0a1", "napari-v0.5/noarch"]) == "v0.12.0"
     )
     assert rw.newest(["latest"]) is None
+
+
+@pytest.mark.parametrize(
+    ("dates", "days_left", "flagged"),
+    [
+        (["2027-01-11"], None, False),
+        (["2026-12-13"], None, False),  # exactly 30 days
+        (["2026-12-12"], None, True),
+        (["2027-01-11"] * 9, None, False),
+        (["2027-01-11"] * 10, None, True),
+        (["2027-01-11"], 15, False),
+        (["2027-01-11"], 14, True),
+        ([], 3, False),
+    ],
+)
+def test_release_flag(dates, days_left, flagged):
+    milestone = None
+    if days_left is not None:
+        milestone = {"title": "0.11.0", "due": "2027-01-24", "days": days_left}
+    found = kinds(repo(unreleased=[commit(d) for d in dates]), milestone)
+    assert ("release" in found) is flagged
+
+
+def test_milestone_does_not_flag_napari_itself():
+    milestone = {"title": "0.11.0", "due": "2027-01-24", "days": 3}
+    unreleased = [commit("2027-01-11")]
+    assert kinds(repo(name="napari", unreleased=unreleased), milestone) == []
+
+
+def test_not_on_pypi_never_needs_a_release():
+    assert kinds(repo(pypi=None, conda=None, unreleased=[commit("2020-01-01")])) == []
+
+
+def test_tag_that_never_reached_pypi():
+    assert kinds(repo(tag="v1.1")) == ["release"]
 
 
 def test_conda_flag_can_be_turned_off():
@@ -45,6 +86,28 @@ def test_behind_since_is_the_first_release_missed():
     assert rw.behind_since(None, dates) is None
 
 
+def test_human_commits_drops_bots_and_sorts():
+    def raw(date, login, kind="User"):
+        return {
+            "author": {"login": login, "type": kind},
+            "commit": {
+                "message": "a\n\nb",
+                "author": {"name": login},
+                "committer": {"date": date},
+            },
+            "html_url": "",
+        }
+
+    commits = [raw("2027-01-02", "a"), raw("2027-01-01", "b")]
+    commits += [
+        raw("2026-01-01", "dependabot[bot]", "Bot"),
+        raw("2026-01-01", "napari-bot"),
+    ]
+    found = rw.human_commits(commits)
+    assert [c["date"] for c in found] == ["2027-01-01", "2027-01-02"]
+    assert found[0]["title"] == "a"
+
+
 def test_cancelled_is_not_failing():
     def rollup(conclusion):
         check = {"__typename": "CheckRun", "name": "mac", "conclusion": conclusion,
@@ -58,14 +121,37 @@ def test_cancelled_is_not_failing():
     assert rw.ci_state(None) is None
 
 
+def test_pins_on_main_and_in_the_release():
+    meta = repo(name="meta", main_requires=["Dep_A>=1,<2"])
+    meta["pypi"] = meta["pypi"] | {"name": "meta", "requires": ["dep-a<1.5", "numpy<1"]}
+    dep = repo(name="dep-a", main_requires=[])
+    dep["pypi"] = dep["pypi"] | {"name": "dep-a", "version": "1.6"}
+    rw.add_pins([meta, dep], ["meta"])
+    assert meta["pins"] == ["release 1.0 excludes dep-a<1.5 (newest: 1.6)"]
+    dep["pypi"]["version"] = "2.0"
+    rw.add_pins([meta, dep], ["meta"])
+    assert meta["pins"][0] == "main excludes Dep_A<2,>=1 (newest: 2.0)"
+
+
+def test_next_milestone_skips_undated_and_long_past():
+    def raw(title, due):
+        return {"title": title, "due_on": due, "open_issues": 1, "html_url": ""}
+
+    milestones = [raw("someday", None), raw("old", "2026-01-01T00:00:00Z"),
+                  raw("b", "2027-03-01T00:00:00Z"), raw("a", "2027-01-24T00:00:00Z")]  # fmt: skip
+    assert rw.next_milestone(milestones, TODAY)["title"] == "a"
+    assert rw.next_milestone(milestones, TODAY)["days"] == 12
+
+
 def test_settings_match_the_schema_and_reject_typos():
     schema = json.loads((ROOT / "orgs/schema.json").read_text(encoding="utf-8"))
     assert schema["properties"].keys() == rw.DEFAULTS.keys()
     for key, default in rw.DEFAULTS.items():
         if isinstance(default, dict) and default:
             assert schema["properties"][key]["properties"].keys() == default.keys()
-    changed = rw.settings({"org": "o", "conda-forge": {"after_days": 5}})
-    assert changed["conda-forge"] == {"flag": True, "after_days": 5}
+    assert rw.settings({"org": "o", "releases": {"after_days": 5}})["releases"] == (
+        rw.DEFAULTS["releases"] | {"after_days": 5}
+    )
     for bad in ({}, {"org": "o", "typo": 1}, {"org": "o", "conda-forge": {"typo": 1}}):
         with pytest.raises(ValueError):
             rw.settings(bad)

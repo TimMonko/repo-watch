@@ -20,6 +20,28 @@
       "items": { "type": "string" },
       "description": "Repositories to leave out, by name."
     },
+    "releases": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "When a package on PyPI needs a release.",
+      "properties": {
+        "after_days": {
+          "type": "integer",
+          "description": "Flag when the oldest unreleased commit is older than this. Default: 30."
+        },
+        "after_commits": { "type": "integer", "description": "Flag at this many unreleased commits. Default: 10." },
+        "before_milestone_of": {
+          "type": "string",
+          "description": "The repository whose next milestone is the org's release. Shortly before it, any unreleased commit is flagged."
+        },
+        "days_before": { "type": "integer", "description": "How long before that milestone. Default: 14." },
+        "accepts_newest": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Packages whose version ranges must accept the newest release of the org's other packages."
+        }
+      }
+    },
     "conda-forge": {
       "type": "object",
       "additionalProperties": false,

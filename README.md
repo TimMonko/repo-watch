@@ -14,3 +14,6 @@ You need pixi, and a signed-in `gh` (or `GITHUB_TOKEN`).
 | `pixi run collect` | Fetch fresh data into `data/` (about 20 s) |
 | `pixi run format` | Fix and format the code |
 | `pixi run lint`, `test` | The checks |
+
+`pixi run python scripts/collect.py --today 2027-01-12` collects as if on
+that date, to see what the weeks before a release look like.
