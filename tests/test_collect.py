@@ -28,7 +28,7 @@ def repo(**extra):
         pypi={"name": "pkg", "version": "1.0", "date": "2026-06-01", "requires": []},
         conda="1.0", conda_behind=None, unreleased=[], compare_url="https://x", merged=None, issues=0,
         pulls=0, ci="success", failing=[], waiting=[], approved=[], bugs=0, bug_list=[],
-        count_only=False, pins=[], flags=[],
+        count_only=False, pins=[], status="Active", flags=[],
     )  # fmt: skip
     return base | extra
 
@@ -169,6 +169,16 @@ def test_pins_on_main_and_in_the_release():
     assert meta["pins"][0] == "main excludes Dep_A<2,>=1 (newest: 2.0)"
 
 
+def test_parse_statuses():
+    text = (
+        "| Repo | Description | Status |\n| --- | --- | --- |\n"
+        "| [napari](https://github.com/napari/napari) | Main | **Active**  |\n"
+        "| [napari.github.io](https://github.com/napari/napari.github.io) | Site | Backlog |\n"
+    )
+    found = rw.parse_statuses(text, "napari")
+    assert found == {"napari": "Active", "napari.github.io": "Backlog"}
+
+
 def test_next_milestone_skips_undated_and_long_past():
     def raw(title, due):
         return {"title": title, "due_on": due, "open_issues": 1, "html_url": ""}
@@ -209,3 +219,15 @@ def test_approved_since():
     no = ("jefe", "CHANGES_REQUESTED", 3)
     assert rw.approved_since(pull(yes, no), {"boss", "jefe"}) is None
     assert rw.approved_since(item(), {"boss"}) is None  # an issue
+
+
+def test_order_is_status_then_activity():
+    repos = [
+        repo(name="b", status="Backlog", recent=50),
+        repo(name="quiet", status="Active", recent=1),
+        repo(name="unlisted", status="", recent=99),
+        repo(name="busy", status="Active", recent=9),
+        repo(name="stable", status="Maintenance", recent=3),
+    ]
+    names = [r["name"] for r in sorted(repos, key=rw.order)]
+    assert names == ["busy", "quiet", "stable", "unlisted", "b"]

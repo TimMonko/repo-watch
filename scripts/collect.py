@@ -33,6 +33,7 @@ DEFAULTS = {
     "org": "",
     "repos": [],
     "exclude": [],
+    "status_from": "",
     "only_count": [],
     "releases": {
         "after_days": 30,
@@ -46,6 +47,7 @@ DEFAULTS = {
     "pypi_names": {},
     "links": {},
 }
+STATUS_ORDER = ["Active", "Early Development", "Maintenance", "", "Backlog"]
 ACTIVE_DAYS = 90  # what counts as recent activity
 # Bots that use an ordinary user account; GitHub marks the others itself.
 BOTS = {"napari-bot", "napari-update-bot", "codecov", "conda-forge-admin",
@@ -172,6 +174,21 @@ class GitHub:
             if not page["pageInfo"]["hasNextPage"]:
                 return nodes
             after = page["pageInfo"]["endCursor"]
+
+    def merged_since(self, repos: list[str], day: dt.date) -> list[int]:
+        """How many PRs by people each repository merged since `day`."""
+        bots = "app/dependabot", "app/pre-commit-ci", "app/github-actions", "napari-bot"
+        rest = " ".join(f"-author:{bot}" for bot in bots)
+        counts: list[int] = []
+        for start in range(0, len(repos), 20):
+            searches = "".join(
+                f'r{i}:search(type:ISSUE,query:"repo:{name} is:pr is:merged '
+                f'merged:>={day} {rest}"){{issueCount}} '
+                for i, name in enumerate(repos[start : start + 20])
+            )
+            reply = self.graphql(f"query{{{searches}}}")
+            counts += [reply[f"r{i}"]["issueCount"] for i in range(len(reply))]
+        return counts
 
     def open_items(self, repo: str, issues_since: str | None) -> list[dict]:
         """Every open PR, and the open issues updated after `issues_since`."""
@@ -367,6 +384,14 @@ def excluded_pins(requires: list[str], latest: dict[str, str]) -> list[str]:
     return bad
 
 
+def parse_statuses(text: str, org: str) -> dict[str, str]:
+    row = re.compile(
+        rf"^\|\s*\[[^\]]+\]\(https://github\.com/{org}/([\w.-]+)\).*\|([^|]+)\|\s*$",
+        re.M,
+    )
+    return {name: status.strip(" *") for name, status in row.findall(text)}
+
+
 def next_milestone(milestones: list[dict], today: dt.date) -> dict | None:
     """The first open milestone with a due date that isn't long past."""
     dated = [
@@ -397,6 +422,12 @@ def settings(given: dict) -> dict:
     if not config["org"]:
         raise ValueError("org is missing")
     return config
+
+
+def order(repo: dict) -> tuple:
+    """Active repos first and Backlog last, then by recent activity."""
+    status = repo["status"] if repo["status"] in STATUS_ORDER else ""
+    return STATUS_ORDER.index(status), -repo["recent"], repo["name"].lower()
 
 
 def plural(count: int, noun: str) -> str:
@@ -556,6 +587,9 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
     config = settings(tomllib.loads(path.read_text(encoding="utf-8")))
     org = config["org"]
 
+    statuses = parse_statuses(gh.file(config["status_from"]), org)
+    if config["status_from"] and not statuses:
+        raise RuntimeError(f"no repo statuses found in {config['status_from']}")
     team = {name.lower() for name in config["waiting"]["maintainers"]}
     team_text = gh.file(config["waiting"]["maintainers_from"])
     team |= {m.lower() for m in re.findall(r"github\.com/([\w-]+)", team_text)}
@@ -568,16 +602,21 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
     nodes = gh.repos(org, config["repos"])
     nodes = [node for node in nodes if node["name"] not in config["exclude"]]
     with ThreadPoolExecutor(8) as pool:
+        start = today - dt.timedelta(days=ACTIVE_DAYS)
+        names = [node["nameWithOwner"] for node in nodes]
+        recent = pool.submit(gh.merged_since, names, start)
         repos = list(
             pool.map(lambda node: collect_repo(gh, node, config, team, today), nodes)
         )
     add_pins(repos, config["releases"]["accepts_newest"])
-    for repo in repos:
+    for repo, count in zip(repos, recent.result(), strict=True):
+        repo["recent"] = count
+        repo["status"] = statuses.get(repo["name"], "")
         repo["flags"] = flags(repo, config, milestone, today)
 
     now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-    fields = ["name", "url", "tag", "conda", "conda_behind", "compare_url",
-              "merged", "issues", "pulls", "ci", "flags"]  # fmt: skip
+    fields = ["name", "url", "status", "tag", "conda", "conda_behind", "compare_url",
+              "merged", "recent", "issues", "pulls", "ci", "flags"]  # fmt: skip
     return {
         "org": org,
         "generated": now,
@@ -594,7 +633,7 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
                 and {key: repo["pypi"][key] for key in ("name", "version", "date")},
                 "unreleased": len(repo["unreleased"]) if repo["tag"] else None,
             }
-            for repo in sorted(repos, key=lambda r: r["name"].lower())
+            for repo in sorted(repos, key=order)
         ],
     }
 

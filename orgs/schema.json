@@ -20,6 +20,10 @@
       "items": { "type": "string" },
       "description": "Repositories to leave out, by name."
     },
+    "status_from": {
+      "type": "string",
+      "description": "A Markdown file, as \"owner/repo/path\", with tables whose first column links to a repository and whose last column is its status. Repositories with the status Backlog are set apart."
+    },
     "only_count": {
       "type": "array",
       "items": { "type": "string" },
