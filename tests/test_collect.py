@@ -237,3 +237,20 @@ def test_order_is_status_then_activity():
     ]
     names = [r["name"] for r in sorted(repos, key=rw.order)]
     assert names == ["busy", "quiet", "stable", "unlisted", "b"]
+
+
+def test_first_seen():
+    now = "2027-01-12T06:00:00+00:00"
+
+    def flagged(*flags):
+        found = [{"kind": k, "text": k, "url": "", "first_seen": s} for k, s in flags]
+        return repo(flags=found)
+
+    # no previous data: nothing is new
+    first = flagged(("ci", None))
+    assert rw.add_first_seen([first], None, now) == []
+    # an old flag keeps its date, and one that appeared since is news
+    second = flagged(("ci", None), ("conda", None))
+    new = rw.add_first_seen([second], {"repos": [first]}, now)
+    assert [item["title"] for item in new] == ["conda"]
+    assert [f["first_seen"] for f in second["flags"]] == [None, now]

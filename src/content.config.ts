@@ -5,12 +5,15 @@ import { glob } from "astro/loaders";
 import { z } from "astro/zod";
 
 const day = z.iso.date();
+const time = z.iso.datetime({ offset: true });
 
 const flag = z.object({
   kind: z.enum(["release", "pins", "conda", "ci", "approved", "waiting", "bugs"]),
   text: z.string(),
   url: z.url(),
   since: day.nullable(),
+  /** When repo-watch first showed it; null if it was there from the start. */
+  first_seen: time.nullable(),
   links: z.array(z.object({ title: z.string(), url: z.string().nullable(), date: day.optional() })),
 });
 
@@ -34,13 +37,23 @@ const repo = z.object({
   flags: z.array(flag),
 });
 
+/** Something from the last two weeks, newest first. */
+const news = z.object({
+  at: time,
+  kind: z.enum(["issue", "pull", "release", "flag"]),
+  repo: z.string(),
+  title: z.string(),
+  url: z.url(),
+});
+
 const org = z.object({
   org: z.string(),
-  generated: z.iso.datetime({ offset: true }),
+  generated: time,
   today: day,
   links: z.record(z.string(), z.url()),
   milestone: z.object({ title: z.string(), due: day, open: z.number(), url: z.url(), days: z.number() }).nullable(),
   release_window: z.boolean(),
+  new: z.array(news),
   repos: z.array(repo),
 });
 

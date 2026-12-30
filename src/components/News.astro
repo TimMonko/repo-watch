@@ -1,0 +1,120 @@
+---
+// What is new in every org, by day. The reader's browser remembers the data
+// they last saw, and marks what came after it.
+import type { Org } from "../content.config";
+
+interface Props {
+  orgs: Org[];
+}
+
+const { orgs } = Astro.props;
+const KINDS = { issue: "Issue", pull: "PR", release: "Released", flag: "Flagged" };
+const news = orgs
+  .flatMap(({ org, new: items }) => items.map((item) => ({ org, ...item, at: new Date(item.at).toISOString() })))
+  .sort((a, b) => b.at.localeCompare(a.at));
+const days = [...new Set(news.map((item) => item.at.slice(0, 10)))];
+const generated = orgs.map((data) => new Date(data.generated).toISOString()).sort()[0];
+const weekday = (day: string) =>
+  new Date(day).toLocaleDateString("en", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+---
+
+<section class="news" data-generated={generated}>
+  <h2>
+    New in the last two weeks <span class="muted" data-unseen></span>
+  </h2>
+  {days.length === 0 && <p>Nothing new.</p>}
+  {days.map((day, index) => {
+    const items = news.filter((item) => item.at.startsWith(day));
+    return (
+      <details open={index < 3}>
+        <summary>
+          {weekday(day)} <span class="muted">{items.length}</span>
+        </summary>
+        <ul>
+          {items.map((item) => (
+            <li data-at={item.at}>
+              <span class="kind">{KINDS[item.kind]}</span>
+              <span class="repo">
+                {item.org}/{item.repo}
+              </span>
+              <a href={item.url}>{item.title}</a>
+            </li>
+          ))}
+        </ul>
+      </details>
+    );
+  })}
+</section>
+
+<script>
+  const news = document.querySelector<HTMLElement>(".news")!;
+  const KEY = "repo-watch-seen";
+  try {
+    // The marks stay for as long as this tab is open, also after a reload.
+    const seen = sessionStorage.getItem(KEY) ?? localStorage.getItem(KEY) ?? "";
+    sessionStorage.setItem(KEY, seen);
+    localStorage.setItem(KEY, news.dataset.generated!);
+    if (seen) {
+      const fresh = [...news.querySelectorAll<HTMLElement>("li")].filter((item) => item.dataset.at! > seen);
+      for (const item of fresh) {
+        item.classList.add("fresh");
+        item.closest("details")!.open = true;
+      }
+      news.querySelector("[data-unseen]")!.textContent = `${fresh.length || "none"} since your last visit`;
+    }
+  } catch {
+    // Storage blocked: nothing is marked.
+  }
+</script>
+
+<style>
+  .news {
+    margin-top: 2.5rem;
+  }
+  h2 .muted {
+    margin-inline-start: 0.5rem;
+    font-weight: normal;
+  }
+  details {
+    margin-top: 0.75rem;
+  }
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  ul {
+    margin: 0.4rem 0 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  li {
+    display: grid;
+    grid-template-columns: 5rem 17rem 1fr;
+    gap: 0 0.75rem;
+    padding: 0.35rem 0.75rem;
+  }
+  li + li {
+    border-top: 1px solid var(--border);
+  }
+  li.fresh {
+    box-shadow: inset 3px 0 var(--accent);
+    background: var(--surface);
+  }
+  .kind,
+  .repo {
+    color: var(--muted);
+  }
+  a {
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 48rem) {
+    li {
+      grid-template-columns: auto 1fr;
+    }
+    li a {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

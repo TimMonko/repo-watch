@@ -1,7 +1,32 @@
 ---
+// Every org at a glance, then what is new in them.
+import { getCollection } from "astro:content";
+import News from "../components/News.astro";
+import Summary from "../components/Summary.astro";
 import Base from "../layouts/Base.astro";
+import { href } from "../lib/watch";
+
+const orgs = (await getCollection("orgs")).map((entry) => entry.data).sort((a, b) => a.org.localeCompare(b.org));
 ---
 
 <Base title="repo watch">
-  <h1>What needs maintaining, or was forgotten</h1>
+  <h1 class="visually-hidden">repo watch</h1>
+  {orgs.map((data) => (
+    <section>
+      <h2>
+        <a href={href(`${data.org}/`)}>{data.org}</a> <span class="muted">{data.repos.length} repos</span>
+      </h2>
+      <Summary data={data} />
+    </section>
+  ))}
+  <News orgs={orgs} />
 </Base>
+
+<style>
+  section + section {
+    margin-top: 2rem;
+  }
+  h2 {
+    font-size: 1.4rem;
+  }
+</style>

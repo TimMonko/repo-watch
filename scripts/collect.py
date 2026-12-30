@@ -50,6 +50,7 @@ DEFAULTS = {
 }
 STATUS_ORDER = ["Active", "Early Development", "Maintenance", "", "Backlog"]
 ACTIVE_DAYS = 90  # what counts as recent activity
+NEW_DAYS = 14  # how far back the "new" list goes
 # Bots that use an ordinary user account; GitHub marks the others itself.
 BOTS = {"napari-bot", "napari-update-bot", "codecov", "conda-forge-admin",
         "pre-commit-ci", "dependabot", "github-actions"}  # fmt: skip
@@ -235,6 +236,7 @@ def pypi_info(name: str, repo_url: str | None) -> dict | None:
         "name": data["info"]["name"],
         "version": version,
         "date": dates[version][:10],
+        "uploaded": dates[version],
         "dates": {v: date[:10] for v, date in dates.items()},
         "requires": data["info"].get("requires_dist") or [],
     }
@@ -525,7 +527,8 @@ def collect_repo(
                 break
             page += 1
 
-    waiting, approved = [], []
+    waiting, approved, new = [], [], []
+    start = (today - dt.timedelta(days=NEW_DAYS)).isoformat()
     for item in gh.open_items(node["nameWithOwner"], since):
         title = f"#{item['number']} {item['title']}"
         link = {"title": title, "url": item["url"]}
@@ -535,6 +538,16 @@ def collect_repo(
             not since or item["updatedAt"] > since
         ):
             waiting.append({"date": date, **link})
+        if item["createdAt"] >= start and not by_bot(item):
+            kind = "pull" if "isDraft" in item else "issue"
+            new.append({"at": item["createdAt"], "kind": kind, "repo": name, **link})
+    if pypi and pypi["uploaded"] >= start:
+        url = f"https://pypi.org/project/{pypi['name']}/{pypi['version']}/"
+        title = f"{pypi['name']} {pypi['version']}"
+        at = pypi["uploaded"]
+        new.append(
+            {"at": at, "kind": "release", "repo": name, "title": title, "url": url}
+        )
 
     rollup = (ref.get("target") or {}).get("statusCheckRollup")
     merged = [m["mergedAt"][:10] for m in node["merged"]["nodes"]]
@@ -555,6 +568,7 @@ def collect_repo(
         "failing": failing_checks(rollup),
         "waiting": sorted(waiting, key=lambda w: w["date"]),
         "approved": sorted(approved, key=lambda a: a["date"]),
+        "new": new,
         "bugs": node["bugs"]["totalCount"],
         "bug_list": [
             {"title": f"#{b['number']} {b['title']}", "url": b["url"]}
@@ -584,9 +598,32 @@ def add_pins(repos: list[dict], names: list[str]) -> None:
             ]
 
 
-def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
+def add_first_seen(repos: list[dict], previous: dict | None, now: str) -> list[dict]:
+    """Date each flag by when it first showed up; return the recent ones as news.
+
+    Without the previous data, nothing can be called new.
+    """
+    before = {
+        (repo["name"], flag["kind"]): flag["first_seen"]
+        for repo in (previous or {"repos": []})["repos"]
+        for flag in repo["flags"]
+    }
+    start = (dt.datetime.fromisoformat(now) - dt.timedelta(days=NEW_DAYS)).isoformat()
+    new = []
+    for repo in repos:
+        for flag in repo["flags"]:
+            seen = before.get((repo["name"], flag["kind"]), now if previous else None)
+            flag["first_seen"] = seen
+            if seen and seen >= start:
+                item = {"at": seen, "kind": "flag", "repo": repo["name"]}
+                new.append(item | {"title": flag["text"], "url": flag["url"]})
+    return new
+
+
+def collect(gh: GitHub, path: Path, today: dt.date, previous: str) -> dict:
     config = settings(tomllib.loads(path.read_text(encoding="utf-8")))
     org = config["org"]
+    old = request(f"{previous.rstrip('/')}/{org}/data.json") if previous else None
 
     statuses = parse_statuses(gh.file(config["status_from"]), org)
     if config["status_from"] and not statuses:
@@ -616,6 +653,8 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
         repo["flags"] = flags(repo, config, milestone, today)
 
     now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    new = [item for repo in repos for item in repo["new"]]
+    new += add_first_seen(repos, old, now)
     fields = ["name", "url", "status", "tag", "conda", "conda_behind", "compare_url",
               "merged", "recent", "issues", "pulls", "ci", "flags"]  # fmt: skip
     return {
@@ -627,6 +666,7 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
         "release_window": bool(
             milestone and milestone["days"] <= config["releases"]["days_before"]
         ),
+        "new": sorted(new, key=lambda item: item["at"], reverse=True),
         "repos": [
             {key: repo[key] for key in fields}
             | {
@@ -644,6 +684,9 @@ def main() -> None:
     parser.add_argument("configs", nargs="*", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "data")
     parser.add_argument("--today", type=dt.date.fromisoformat)
+    parser.add_argument(
+        "--previous", default="", help="the published site, to tell which flags are new"
+    )
     parser.add_argument("--if-missing", action="store_true", help="keep existing data")
     args = parser.parse_args()
     if args.if_missing and any(args.out.glob("*.json")):
@@ -652,7 +695,9 @@ def main() -> None:
     gh = GitHub()
     paths = args.configs or sorted((ROOT / "orgs").glob("*.toml"))
     with ThreadPoolExecutor() as pool:
-        results = list(pool.map(lambda path: collect(gh, path, today), paths))
+        results = list(
+            pool.map(lambda path: collect(gh, path, today, args.previous), paths)
+        )
     args.out.mkdir(parents=True, exist_ok=True)
     for data in results:
         text = json.dumps(data, indent=1) + "\n"
