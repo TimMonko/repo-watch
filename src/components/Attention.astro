@@ -1,0 +1,142 @@
+---
+// The flags of one kind: a row per repo, opening to the links behind it.
+import { age, type Item } from "../lib/watch";
+
+interface Props {
+  title: string;
+  items: Item[];
+  today: string;
+  id?: string;
+  open?: boolean;
+}
+
+const { title, items, today, id, open = true } = Astro.props;
+---
+
+<details class="section" id={id} open={open}>
+  <summary>
+    <h2>{title}</h2>
+    <span class="count">{items.length}</span>
+  </summary>
+  <ul>
+    {items.map(({ repo, flag }) => {
+      const Row = flag.links.length ? "details" : "div";
+      const Head = flag.links.length ? "summary" : "div";
+      return (
+        <li>
+          <Row class="row">
+            <Head class="head">
+              <a class="repo" href={repo.url}>
+                {repo.name}
+              </a>
+              <a class="what" href={flag.url}>
+                {flag.text}
+              </a>
+              {flag.since && (
+                <time datetime={flag.since} title={flag.since}>
+                  {flag.links.length > 1 && "oldest "}
+                  {age(flag.since, today)}
+                </time>
+              )}
+            </Head>
+            {flag.links.length > 0 && (
+              <ul class="links">
+                {flag.links.map((link) => (
+                  <li>
+                    {link.url ? <a href={link.url}>{link.title}</a> : link.title}
+                    {link.date && <time datetime={link.date}>{link.date}</time>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Row>
+        </li>
+      );
+    })}
+  </ul>
+</details>
+
+<style>
+  .section {
+    margin-block: 1.5rem;
+    scroll-margin-top: 1rem;
+  }
+  summary {
+    cursor: pointer;
+  }
+  h2 {
+    display: inline;
+    font-size: 1.1rem;
+  }
+  .count {
+    margin-inline-start: 0.5rem;
+    color: var(--muted);
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .section > ul {
+    margin-top: 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .section > ul > li + li {
+    border-top: 1px solid var(--border);
+  }
+  .head {
+    display: grid;
+    grid-template-columns: 1rem 14rem 1fr auto;
+    gap: 0 0.5rem;
+    padding: 0.45rem 0.75rem;
+    list-style: none;
+  }
+  .head::-webkit-details-marker {
+    display: none;
+  }
+  .head::before {
+    content: "";
+    color: var(--muted);
+  }
+  summary.head::before {
+    content: "›";
+  }
+  .row[open] > .head::before {
+    content: "⌄";
+  }
+  summary.head:hover {
+    background: var(--surface);
+  }
+  .repo {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .what {
+    color: inherit;
+  }
+  time {
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .links {
+    padding: 0 0.75rem 0.6rem 2.25rem;
+    font-size: 0.925rem;
+  }
+  .links li {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.1rem;
+  }
+  @media (max-width: 40rem) {
+    .head {
+      grid-template-columns: 1rem 1fr auto;
+    }
+    .what {
+      grid-row: 2;
+      grid-column: 2 / -1;
+    }
+  }
+</style>

@@ -1,0 +1,62 @@
+---
+// One org: what needs attention.
+import { getCollection } from "astro:content";
+import Attention from "../../components/Attention.astro";
+import Summary from "../../components/Summary.astro";
+import Base from "../../layouts/Base.astro";
+import { backlogOf, sectionsOf } from "../../lib/watch";
+
+export async function getStaticPaths() {
+  const orgs = await getCollection("orgs");
+  return orgs.map(({ data }) => ({ params: { org: data.org }, props: data }));
+}
+
+const { org, repos, today, generated, links } = Astro.props;
+const sections = sectionsOf(repos);
+const backlog = backlogOf(repos);
+---
+
+<Base title={`${org} repo watch`} org={org}>
+  <div class="top">
+    <h1>{org}</h1>
+    <p class="muted">
+      {Object.entries(links).map(([text, url]) => (
+        <>
+          <a href={url}>{text}</a> &middot;{" "}
+        </>
+      ))}
+      Updated <time datetime={generated}>{generated.slice(0, 16).replace("T", " ")} UTC</time>
+    </p>
+  </div>
+  <Summary data={Astro.props} />
+
+  {sections.length === 0 && <p>Nothing needs attention.</p>}
+  {sections.map(({ kind, title, items }) => (
+    <Attention id={kind} title={title} items={items} today={today} open={kind !== "bugs"} />
+  ))}
+  {backlog.length > 0 && <Attention title="Backlog repos" items={backlog} today={today} open={false} />}
+
+  <p class="muted">
+    <a href="data.json">Download the data</a>
+  </p>
+</Base>
+
+<script>
+  // A link to a section opens it if it was closed.
+  function openTarget() {
+    const section = location.hash && document.getElementById(location.hash.slice(1));
+    if (section instanceof HTMLDetailsElement) section.open = true;
+  }
+  addEventListener("hashchange", openTarget);
+  openTarget();
+</script>
+
+<style>
+  .top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0 1rem;
+  }
+</style>

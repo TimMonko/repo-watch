@@ -1,0 +1,71 @@
+---
+// An org at a glance: its next release, and how many repos need what.
+import type { Org } from "../content.config";
+import { href, sectionsOf } from "../lib/watch";
+
+interface Props {
+  data: Org;
+}
+
+const { org, repos, milestone, release_window } = Astro.props.data;
+const count = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+---
+
+{milestone && (
+  <p class:list={["milestone", { soon: release_window }]}>
+    <a href={milestone.url}>
+      {org} {milestone.title}
+    </a>{" "}
+    is due {milestone.due}, {milestone.days >= 0 ? `in ${count(milestone.days)}` : `${count(-milestone.days)} ago`},
+    with {milestone.open} open.
+    {release_window && " Every package with an unreleased commit is flagged."}
+  </p>
+)}
+
+<ul>
+  {sectionsOf(repos).map(({ kind, short, items }) => (
+    <li>
+      <a href={href(`${org}/#${kind}`)}>
+        <strong>{new Set(items.map((item) => item.repo.name)).size}</strong> {short}
+      </a>
+    </li>
+  ))}
+</ul>
+
+<style>
+  .milestone {
+    margin: 0.75rem 0;
+    padding: 0.6rem 0.9rem;
+    background: var(--surface);
+    border-radius: var(--radius);
+  }
+  .milestone.soon {
+    outline: 2px solid var(--accent);
+  }
+  ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+    gap: 0.75rem;
+    margin: 0.75rem 0;
+    padding: 0;
+    list-style: none;
+  }
+  li a {
+    display: block;
+    height: 100%;
+    padding: 0.6rem 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--muted);
+  }
+  li a:hover {
+    border-color: var(--accent);
+    text-decoration: none;
+  }
+  strong {
+    display: block;
+    font-size: 1.6rem;
+    line-height: 1.2;
+    color: var(--text);
+  }
+</style>
