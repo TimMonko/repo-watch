@@ -16,7 +16,7 @@ prek = ">=0.6.1,<0.7"
 # npm ci installs exactly package-lock.json. To add or update a package:
 # `pixi run npm install <package>`, and commit both files.
 install = { cmd = "npm ci", inputs = ["package.json", "package-lock.json"], outputs = ["node_modules/.package-lock.json"], description = "Install Astro and the other npm packages" }
-collect = { cmd = "python scripts/collect.py", description = "Fetch every org's data from GitHub and PyPI into data/ (about 20 s)" }
+collect = { cmd = "python scripts/collect.py", description = "Fetch every org's data from GitHub, PyPI and conda-forge into data/ (about 20 s)" }
 test = { cmd = "pytest -q", description = "Test the rules in scripts/collect.py" }
 format = { cmd = "ruff check --fix . && ruff format . && npx eslint --fix . && npx prettier --write .", depends-on = ["install"], description = "Fix and format the code" }
 lint = { cmd = "prek run --all-files", depends-on = ["install"], description = "Every hook in prek.toml on every file, as CI runs it" }

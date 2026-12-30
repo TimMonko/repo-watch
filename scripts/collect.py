@@ -1,4 +1,4 @@
-"""Collect the state of every repository in each GitHub org.
+"""Collect what needs maintaining, or was forgotten, in each GitHub org.
 
     python scripts/collect.py                      # every orgs/*.toml, into data/
     python scripts/collect.py orgs/napari.toml     # one org
@@ -31,6 +31,7 @@ DEFAULTS = {
     "org": "",
     "repos": [],
     "exclude": [],
+    "conda-forge": {"flag": True, "after_days": 3},
     "pypi_names": {},
     "links": {},
 }
@@ -155,7 +156,15 @@ def pypi_info(name: str, repo_url: str | None) -> dict | None:
         "name": data["info"]["name"],
         "version": version,
         "date": dates[version][:10],
+        "dates": {v: date[:10] for v, date in dates.items()},
     }
+
+
+def conda_version(name: str) -> str | None:
+    data = request(f"https://api.anaconda.org/package/conda-forge/{name.lower()}")
+    if not data:
+        return None
+    return newest({f["version"] for f in data["files"] if "main" in f["labels"]})
 
 
 # --- working things out -----------------------------------------------------
@@ -174,6 +183,10 @@ def newest(versions) -> str | None:
     return max(good, key=Version, default=None)
 
 
+def days(date: str, today: dt.date) -> int:
+    return (today - dt.date.fromisoformat(date[:10])).days
+
+
 def failing_checks(rollup: dict | None) -> list[dict]:
     if not rollup or rollup["state"] not in ("FAILURE", "ERROR"):
         return []
@@ -185,6 +198,18 @@ def failing_checks(rollup: dict | None) -> list[dict]:
         elif check["state"] in ("FAILURE", "ERROR"):
             bad.append({"title": check["context"], "url": check["targetUrl"]})
     return bad
+
+
+def behind_since(conda: str | None, dates: dict[str, str]) -> str | None:
+    """Date of the first stable PyPI release that conda-forge doesn't have."""
+    if not conda:
+        return None
+    missed = [
+        date
+        for version, date in dates.items()
+        if (v := parse(version)) and not v.is_prerelease and v > Version(conda)
+    ]
+    return min(missed, default=None)
 
 
 def ci_state(rollup: dict | None) -> str | None:
@@ -218,10 +243,27 @@ def settings(given: dict) -> dict:
     return config
 
 
+def flags(repo: dict, config: dict) -> list:
+    """Reasons to look at `repo`: what, since when, and the links behind it."""
+    found = []
+
+    def add(kind: str, text: str, url: str, since: str | None = None, links=()) -> None:
+        found.append(
+            {"kind": kind, "text": text, "url": url, "since": since, "links": [*links]}
+        )
+
+    pypi = repo["pypi"]
+    if repo["conda_behind"] and config["conda-forge"]["flag"]:
+        text = f"{repo['conda']} on conda-forge, {pypi['version']} on PyPI"
+        feedstock = f"https://github.com/conda-forge/{pypi['name'].lower()}-feedstock"
+        add("conda", text, f"{feedstock}/pulls", repo["conda_behind"])
+    return found
+
+
 # --- putting it together ----------------------------------------------------
 
 
-def collect_repo(gh: GitHub, node: dict, config: dict) -> dict:
+def collect_repo(gh: GitHub, node: dict, config: dict, today: dt.date) -> dict:
     name = node["name"]
     ref = node["defaultBranchRef"] or {}
     branch = ref.get("name")
@@ -233,6 +275,9 @@ def collect_repo(gh: GitHub, node: dict, config: dict) -> dict:
         pypi = pypi_info(known, None)
     else:
         pypi = pypi_info(package, node["url"])
+    conda = conda_version(pypi["name"]) if pypi else None
+    behind = behind_since(conda, pypi["dates"]) if pypi else None
+    late = behind and days(behind, today) > config["conda-forge"]["after_days"]
 
     rollup = (ref.get("target") or {}).get("statusCheckRollup")
     merged = [m["mergedAt"][:10] for m in node["merged"]["nodes"]]
@@ -242,6 +287,8 @@ def collect_repo(gh: GitHub, node: dict, config: dict) -> dict:
         "branch": branch,
         "tag": tag,
         "pypi": pypi,
+        "conda": conda,
+        "conda_behind": behind if late else None,
         "merged": max(merged, default=None),
         "issues": node["issues"]["totalCount"],
         "pulls": node["pullRequests"]["totalCount"],
@@ -256,11 +303,15 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
     nodes = gh.repos(org, config["repos"])
     nodes = [node for node in nodes if node["name"] not in config["exclude"]]
     with ThreadPoolExecutor(8) as pool:
-        repos = list(pool.map(lambda node: collect_repo(gh, node, config), nodes))
+        repos = list(
+            pool.map(lambda node: collect_repo(gh, node, config, today), nodes)
+        )
+    for repo in repos:
+        repo["flags"] = flags(repo, config)
 
     now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-    fields = ["name", "url", "tag",
-              "merged", "issues", "pulls", "ci"]  # fmt: skip
+    fields = ["name", "url", "tag", "conda", "conda_behind",
+              "merged", "issues", "pulls", "ci", "flags"]  # fmt: skip
     return {
         "org": org,
         "generated": now,
@@ -292,7 +343,8 @@ def main() -> None:
     for data in results:
         text = json.dumps(data, indent=1) + "\n"
         (args.out / f"{data['org']}.json").write_text(text, encoding="utf-8")
-        print(f"{data['org']}: {len(data['repos'])} repos")
+        count = sum(len(r["flags"]) for r in data["repos"])
+        print(f"{data['org']}: {len(data['repos'])} repos, {count} flags")
 
 
 if __name__ == "__main__":

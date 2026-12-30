@@ -20,6 +20,15 @@
       "items": { "type": "string" },
       "description": "Repositories to leave out, by name."
     },
+    "conda-forge": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Versions on conda-forge that are behind PyPI.",
+      "properties": {
+        "flag": { "type": "boolean", "description": "Flag them, not only mark them in the table. Default: true." },
+        "after_days": { "type": "integer", "description": "How long conda-forge has to catch up. Default: 3." }
+      }
+    },
     "links": {
       "type": "object",
       "additionalProperties": { "type": "string" },
