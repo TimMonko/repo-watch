@@ -5,7 +5,8 @@
     python scripts/collect.py --today 2027-01-12   # as if run on that date
 
 Needs GITHUB_TOKEN, or a signed-in `gh`. Any failed request stops the run
-before data/ is touched, so a half-filled page is never published.
+before data/ is touched, so a half-filled page is never published. The fields
+written here are described in src/content.config.ts.
 """
 
 from __future__ import annotations
@@ -643,7 +644,10 @@ def main() -> None:
     parser.add_argument("configs", nargs="*", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "data")
     parser.add_argument("--today", type=dt.date.fromisoformat)
+    parser.add_argument("--if-missing", action="store_true", help="keep existing data")
     args = parser.parse_args()
+    if args.if_missing and any(args.out.glob("*.json")):
+        return
     today = args.today or dt.datetime.now(dt.UTC).date()
     gh = GitHub()
     paths = args.configs or sorted((ROOT / "orgs").glob("*.toml"))

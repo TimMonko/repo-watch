@@ -1,3 +1,8 @@
+# repo-watch: Python collects the data, Astro builds the pages.
+# How it's put together: README.md
+#
+#   pixi run dev       # http://localhost:4321, live reload
+#   pixi run preview   # collect, build, then serve on http://localhost:8206
 [workspace]
 name = "repo-watch"
 description = "What needs maintaining, or was forgotten, across a GitHub org"
@@ -12,11 +17,20 @@ pytest = ">=8"
 ruff = ">=0.17.8,<0.18"
 prek = ">=0.6.1,<0.7"
 
+[activation.env]
+# Astro sends anonymous usage data from every build unless this is set.
+ASTRO_TELEMETRY_DISABLED = "1"
+
 [tasks]
 # npm ci installs exactly package-lock.json. To add or update a package:
 # `pixi run npm install <package>`, and commit both files.
 install = { cmd = "npm ci", inputs = ["package.json", "package-lock.json"], outputs = ["node_modules/.package-lock.json"], description = "Install Astro and the other npm packages" }
 collect = { cmd = "python scripts/collect.py", description = "Fetch every org's data from GitHub, PyPI and conda-forge into data/ (about 20 s)" }
+_collect-if-missing = { cmd = "python scripts/collect.py --if-missing" }
+dev = { cmd = "npm run dev", depends-on = ["install", "_collect-if-missing"], description = "Serve the site with live reload" }
+build = { cmd = "npm run build", depends-on = ["install", "_collect-if-missing"], description = "Build dist/ from data/" }
+preview = { cmd = "npm run build && npm run preview", depends-on = ["install", "collect"], description = "Collect, build, then serve dist/ on http://localhost:8206" }
+check = { cmd = "npm run check", depends-on = ["install"], description = "Type-check with astro check" }
 test = { cmd = "pytest -q", description = "Test the rules in scripts/collect.py" }
 format = { cmd = "ruff check --fix . && ruff format . && npx eslint --fix . && npx prettier --write .", depends-on = ["install"], description = "Fix and format the code" }
 lint = { cmd = "prek run --all-files", depends-on = ["install"], description = "Every hook in prek.toml on every file, as CI runs it" }

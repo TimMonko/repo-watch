@@ -1,0 +1,79 @@
+---
+// Every page's frame: head, and a header that switches between the orgs.
+import { getCollection } from "astro:content";
+import ThemeToggle from "../components/ThemeToggle.astro";
+import { href } from "../lib/watch";
+import "../styles/global.css";
+
+interface Props {
+  title: string;
+  org?: string;
+}
+
+const { title, org } = Astro.props;
+const orgs = (await getCollection("orgs")).map((entry) => entry.data.org).sort();
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <link rel="icon" href="data:," />
+    {/* The saved theme, before the first paint, so the page doesn't flash. */}
+    <script is:inline>
+      try {
+        const t = localStorage.getItem("theme");
+        if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+      } catch {
+        // Storage blocked: follow the OS.
+      }
+    </script>
+  </head>
+  <body>
+    <header>
+      <a class="title" href={href()}>
+        repo watch
+      </a>
+      <nav aria-label="Orgs">
+        {orgs.map((name) => (
+          <a href={href(`${name}/`)} aria-current={name === org ? "page" : undefined}>
+            {name}
+          </a>
+        ))}
+      </nav>
+      <ThemeToggle />
+    </header>
+    <main>
+      <slot />
+    </main>
+  </body>
+</html>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem 1.5rem;
+    flex-wrap: wrap;
+    padding: 0.5rem var(--gutter);
+    background: var(--bar);
+  }
+  header a {
+    color: inherit;
+  }
+  .title {
+    font-size: 1.2rem;
+    font-weight: 600;
+  }
+  nav {
+    display: flex;
+    gap: 1.25rem;
+    margin-inline-end: auto;
+  }
+  nav a[aria-current] {
+    text-decoration: underline;
+    text-underline-offset: 0.3em;
+  }
+</style>
