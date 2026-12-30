@@ -33,6 +33,7 @@ DEFAULTS = {
     "org": "",
     "repos": [],
     "exclude": [],
+    "only_count": [],
     "releases": {
         "after_days": 30,
         "after_commits": 10,
@@ -41,15 +42,19 @@ DEFAULTS = {
         "accepts_newest": [],
     },
     "conda-forge": {"flag": True, "after_days": 3},
+    "waiting": {"after_days": 7, "maintainers": [], "maintainers_from": ""},
     "pypi_names": {},
     "links": {},
 }
+ACTIVE_DAYS = 90  # what counts as recent activity
 # Bots that use an ordinary user account; GitHub marks the others itself.
 BOTS = {"napari-bot", "napari-update-bot", "codecov", "conda-forge-admin",
         "pre-commit-ci", "dependabot", "github-actions"}  # fmt: skip
+TEAM = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 REPO = """fragment Repo on Repository{name nameWithOwner url
 issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount}
+bugs:issues(states:OPEN,labels:["bug"],first:50){totalCount nodes{number title url}}
 merged:pullRequests(states:MERGED,first:20,
  orderBy:{field:UPDATED_AT,direction:DESC}){nodes{mergedAt}}
 refs(refPrefix:"refs/tags/",first:50,
@@ -69,6 +74,19 @@ ONE_REPO = (
     "query($org:String!,$name:String!){repository(owner:$org,name:$name){...Repo}}"
     + REPO
 )
+
+COMMENTS = (
+    "comments(last:10){nodes{createdAt authorAssociation author{login __typename}}}"
+)
+ITEM = f"number title url createdAt updatedAt authorAssociation author{{login __typename}} {COMMENTS}"
+ISSUES = f"""query($org:String!,$repo:String!,$after:String,$since:DateTime){{
+repository(owner:$org,name:$repo){{items:issues(states:OPEN,first:50,after:$after,
+filterBy:{{since:$since}}){{pageInfo{{hasNextPage endCursor}} nodes{{{ITEM}}}}}}}}}"""
+PULLS = f"""query($org:String!,$repo:String!,$after:String){{
+repository(owner:$org,name:$repo){{items:pullRequests(states:OPEN,first:50,after:$after,
+orderBy:{{field:UPDATED_AT,direction:DESC}}){{pageInfo{{hasNextPage endCursor}}
+nodes{{isDraft {ITEM}
+reviews(last:10){{nodes{{submittedAt authorAssociation author{{login __typename}}}}}}}}}}}}}}"""
 
 
 # --- fetching ---------------------------------------------------------------
@@ -122,6 +140,16 @@ class GitHub:
             raise RuntimeError(reply["errors"])
         return reply["data"]
 
+    def file(self, address: str) -> str:
+        """The text of "owner/repo/path", or "" if there is no address."""
+        if not address:
+            return ""
+        owner, repo, path = address.split("/", 2)
+        text = self.rest(f"repos/{owner}/{repo}/contents/{path}", raw=True)
+        if text is None:
+            raise RuntimeError(f"{address} is not there")
+        return text
+
     def repos(self, org: str, names: list[str]) -> list[dict]:
         """The named repositories, or every public one of `org`."""
         if names:
@@ -141,6 +169,24 @@ class GitHub:
             if not page["pageInfo"]["hasNextPage"]:
                 return nodes
             after = page["pageInfo"]["endCursor"]
+
+    def open_items(self, repo: str, issues_since: str | None) -> list[dict]:
+        """Every open PR, and the open issues updated after `issues_since`."""
+        org, name = repo.split("/")
+
+        def pages(query: str, **extra) -> list[dict]:
+            found, after = [], None
+            while True:
+                reply = self.graphql(query, org=org, repo=name, after=after, **extra)
+                page = reply["repository"]["items"]
+                found += page["nodes"]
+                if not page["pageInfo"]["hasNextPage"]:
+                    return found
+                after = page["pageInfo"]["endCursor"]
+
+        with ThreadPoolExecutor(2) as pool:
+            issues = pool.submit(pages, ISSUES, since=issues_since)
+            return pages(PULLS) + issues.result()
 
 
 def pypi_info(name: str, repo_url: str | None) -> dict | None:
@@ -219,6 +265,36 @@ def human_commits(commits: list[dict]) -> list[dict]:
                 }
             )
     return sorted(found, key=lambda c: c["date"])
+
+
+def by_bot(event: dict) -> bool:
+    author = event["author"] or {"login": "ghost", "__typename": "User"}
+    return is_bot(author["login"], author["__typename"])
+
+
+def from_team(event: dict, maintainers: set[str]) -> bool:
+    login = (event["author"] or {"login": "ghost"})["login"].lower()
+    return event["authorAssociation"] in TEAM or login in maintainers
+
+
+def waiting_since(item: dict, maintainers: set[str]) -> str | None:
+    """Date of the last word if someone outside the team had it, else None."""
+    if item.get("isDraft"):
+        return None
+    events = [(item["createdAt"], item)]
+    events += [(c["createdAt"], c) for c in item["comments"]["nodes"]]
+    for review in item.get("reviews", {}).get("nodes", []):
+        if review["submittedAt"]:
+            events.append((review["submittedAt"], review))
+    people = [
+        (date, from_team(event, maintainers))
+        for date, event in events
+        if not by_bot(event)
+    ]
+    if not people:
+        return None
+    date, team = max(people)
+    return None if team else date[:10]
 
 
 def failing_checks(rollup: dict | None) -> list[dict]:
@@ -333,19 +409,42 @@ def flags(repo: dict, config: dict, milestone: dict | None, today: dt.date) -> l
         text = f"{repo['conda']} on conda-forge, {pypi['version']} on PyPI"
         feedstock = f"https://github.com/conda-forge/{pypi['name'].lower()}-feedstock"
         add("conda", text, f"{feedstock}/pulls", repo["conda_behind"])
+    if repo["failing"]:
+        text = f"{plural(len(repo['failing']), 'failing check')} on {repo['branch']}"
+        url = f"{repo['url']}/commits/{repo['branch']}"
+        add("ci", text, url, links=repo["failing"])
+    limit = config["waiting"]["after_days"]
+    late = [w for w in repo["waiting"] if days(w["date"], today) > limit]
+    if late:
+        text = f"{len(late)} waiting on a maintainer"
+        if repo["count_only"]:
+            text += f", of those active in the last {ACTIVE_DAYS} days"
+        links = [] if repo["count_only"] else late
+        add("waiting", text, f"{repo['url']}/issues", late[0]["date"], links)
+    if repo["bugs"]:
+        links = [] if repo["count_only"] else repo["bug_list"]
+        url = f"{repo['url']}/issues?q=is%3Aopen+label%3Abug"
+        add("bugs", plural(repo["bugs"], "open bug"), url, links=links)
     return found
 
 
 # --- putting it together ----------------------------------------------------
 
 
-def collect_repo(gh: GitHub, node: dict, config: dict, today: dt.date) -> dict:
+def collect_repo(
+    gh: GitHub, node: dict, config: dict, team: set[str], today: dt.date
+) -> dict:
     name = node["name"]
     ref = node["defaultBranchRef"] or {}
     branch = ref.get("name")
     project = tomllib.loads((node["pyproject"] or {}).get("text") or "")
     package = project.get("project", {}).get("name", name)
     tag = newest(n["name"] for n in node["refs"]["nodes"])
+    count_only = name in config["only_count"]
+    since = None
+    if count_only:
+        start = today - dt.timedelta(days=ACTIVE_DAYS)
+        since = f"{start.isoformat()}T00:00:00Z"
 
     if known := config["pypi_names"].get(name):
         pypi = pypi_info(known, None)
@@ -367,6 +466,15 @@ def collect_repo(gh: GitHub, node: dict, config: dict, today: dt.date) -> dict:
                 break
             page += 1
 
+    waiting = []
+    for item in gh.open_items(node["nameWithOwner"], since):
+        title = f"#{item['number']} {item['title']}"
+        link = {"title": title, "url": item["url"]}
+        if (date := waiting_since(item, team)) and (
+            not since or item["updatedAt"] > since
+        ):
+            waiting.append({"date": date, **link})
+
     rollup = (ref.get("target") or {}).get("statusCheckRollup")
     merged = [m["mergedAt"][:10] for m in node["merged"]["nodes"]]
     return {
@@ -383,6 +491,14 @@ def collect_repo(gh: GitHub, node: dict, config: dict, today: dt.date) -> dict:
         "issues": node["issues"]["totalCount"],
         "pulls": node["pullRequests"]["totalCount"],
         "ci": ci_state(rollup),
+        "failing": failing_checks(rollup),
+        "waiting": sorted(waiting, key=lambda w: w["date"]),
+        "bugs": node["bugs"]["totalCount"],
+        "bug_list": [
+            {"title": f"#{b['number']} {b['title']}", "url": b["url"]}
+            for b in node["bugs"]["nodes"]
+        ],
+        "count_only": count_only,
         "main_requires": project.get("project", {}).get("dependencies", []),
         "pins": [],
     }
@@ -410,6 +526,10 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
     config = settings(tomllib.loads(path.read_text(encoding="utf-8")))
     org = config["org"]
 
+    team = {name.lower() for name in config["waiting"]["maintainers"]}
+    team_text = gh.file(config["waiting"]["maintainers_from"])
+    team |= {m.lower() for m in re.findall(r"github\.com/([\w-]+)", team_text)}
+
     milestone = None
     if name := config["releases"]["before_milestone_of"]:
         found = gh.rest(f"repos/{org}/{name}/milestones?per_page=100")
@@ -419,7 +539,7 @@ def collect(gh: GitHub, path: Path, today: dt.date) -> dict:
     nodes = [node for node in nodes if node["name"] not in config["exclude"]]
     with ThreadPoolExecutor(8) as pool:
         repos = list(
-            pool.map(lambda node: collect_repo(gh, node, config, today), nodes)
+            pool.map(lambda node: collect_repo(gh, node, config, team, today), nodes)
         )
     add_pins(repos, config["releases"]["accepts_newest"])
     for repo in repos:

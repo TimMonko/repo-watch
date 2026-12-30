@@ -9,12 +9,26 @@ ROOT = Path(__file__).parent.parent
 TODAY = dt.date(2027, 1, 12)
 
 
+def event(date, login="someone", association="NONE", kind="User", **extra):
+    author = {"login": login, "__typename": kind}
+    return {
+        "createdAt": date,
+        "authorAssociation": association,
+        "author": author,
+    } | extra
+
+
+def item(*comments, **extra):
+    return event("2027-01-01T00:00:00Z", comments={"nodes": list(comments)}, **extra)
+
+
 def repo(**extra):
     base = dict(
         name="pkg", url="https://github.com/o/pkg", branch="main", tag="v1.0",
         pypi={"name": "pkg", "version": "1.0", "date": "2026-06-01", "requires": []},
         conda="1.0", conda_behind=None, unreleased=[], compare_url="https://x", merged=None, issues=0,
-        pulls=0, ci="success", pins=[], flags=[],
+        pulls=0, ci="success", failing=[], waiting=[], bugs=0, bug_list=[],
+        count_only=False, pins=[], flags=[],
     )  # fmt: skip
     return base | extra
 
@@ -86,6 +100,28 @@ def test_behind_since_is_the_first_release_missed():
     assert rw.behind_since(None, dates) is None
 
 
+def test_waiting_flag_starts_after_a_week():
+    waiting = [{"date": "2027-01-05", "title": "#1", "url": ""}]
+    assert kinds(repo(waiting=waiting)) == []
+    waiting[0]["date"] = "2027-01-04"
+    assert kinds(repo(waiting=waiting)) == ["waiting"]
+
+
+def test_waiting_since():
+    late = "2027-01-02T00:00:00Z"
+    assert rw.waiting_since(item(), set()) == "2027-01-01"
+    assert rw.waiting_since(item(event(late, "boss")), {"boss"}) is None
+    assert rw.waiting_since(item(event(late, association="MEMBER")), set()) is None
+    # a bot's comment is not a reply
+    bot = event(late, "codecov", kind="Bot")
+    assert rw.waiting_since(item(bot), set()) == "2027-01-01"
+    assert rw.waiting_since(item(isDraft=True), set()) is None
+    review = event(late, "boss", submittedAt=late)
+    assert rw.waiting_since(item(reviews={"nodes": [review]}), {"boss"}) is None
+    # a deleted account has no author
+    assert rw.waiting_since(item() | {"author": None}, set()) == "2027-01-01"
+
+
 def test_human_commits_drops_bots_and_sorts():
     def raw(date, login, kind="User"):
         return {
@@ -152,6 +188,6 @@ def test_settings_match_the_schema_and_reject_typos():
     assert rw.settings({"org": "o", "releases": {"after_days": 5}})["releases"] == (
         rw.DEFAULTS["releases"] | {"after_days": 5}
     )
-    for bad in ({}, {"org": "o", "typo": 1}, {"org": "o", "conda-forge": {"typo": 1}}):
+    for bad in ({}, {"org": "o", "typo": 1}, {"org": "o", "waiting": {"typo": 1}}):
         with pytest.raises(ValueError):
             rw.settings(bad)

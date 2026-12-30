@@ -20,6 +20,11 @@
       "items": { "type": "string" },
       "description": "Repositories to leave out, by name."
     },
+    "only_count": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Repositories with too many issues to list: people waiting and bugs are only counted."
+    },
     "releases": {
       "type": "object",
       "additionalProperties": false,
@@ -49,6 +54,23 @@
       "properties": {
         "flag": { "type": "boolean", "description": "Flag them, not only mark them in the table. Default: true." },
         "after_days": { "type": "integer", "description": "How long conda-forge has to catch up. Default: 3." }
+      }
+    },
+    "waiting": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Issues and pull requests where the last word is not a maintainer's.",
+      "properties": {
+        "after_days": { "type": "integer", "description": "Flag after this long. Default: 7." },
+        "maintainers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "GitHub names of maintainers."
+        },
+        "maintainers_from": {
+          "type": "string",
+          "description": "A file, as \"owner/repo/path\"; everyone whose GitHub profile it links to is a maintainer."
+        }
       }
     },
     "links": {
