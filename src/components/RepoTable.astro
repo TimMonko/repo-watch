@@ -1,0 +1,171 @@
+---
+// Every repo, in the data's order (status, then recent activity) until a
+// click on a heading sorts by it.
+import type { Repo } from "../content.config";
+import { age } from "../lib/watch";
+
+interface Props {
+  repos: Repo[];
+  today: string;
+}
+
+const { repos, today } = Astro.props;
+const version = (repo: Repo) => repo.pypi?.version ?? repo.tag?.replace(/^v/, "");
+const statuses = repos.some((repo) => repo.status);
+const CI: Record<string, string> = { success: "passing", failure: "failing", error: "failing" };
+---
+
+<div class="scroll" tabindex="0" role="region" aria-label="All repos">
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">
+          <button type="button">Repo</button>
+        </th>
+        {statuses && (
+          <th scope="col">
+            <button type="button">Status</button>
+          </th>
+        )}
+        <th scope="col">
+          <button type="button">Version</button>
+        </th>
+        <th scope="col">
+          <button type="button">conda-forge</button>
+        </th>
+        <th scope="col">
+          <button type="button">Released</button>
+        </th>
+        <th scope="col" class="num">
+          <button type="button">Unreleased</button>
+        </th>
+        <th scope="col" class="num" title="Pull requests by people, merged in the last 90 days">
+          <button type="button">Merged, 90 days</button>
+        </th>
+        <th scope="col">
+          <button type="button">Last merged PR</button>
+        </th>
+        <th scope="col" class="num">
+          <button type="button">PRs</button>
+        </th>
+        <th scope="col" class="num">
+          <button type="button">Issues</button>
+        </th>
+        <th scope="col">
+          <button type="button">CI</button>
+        </th>
+      </tr>
+    </thead>
+    <tbody>
+      {repos.map((repo) => (
+        <tr>
+          <th scope="row" data-sort={repo.name}>
+            <a href={repo.url}>{repo.name}</a>
+          </th>
+          {statuses && <td data-sort={repo.status}>{repo.status}</td>}
+          <td data-sort={version(repo)}>{version(repo)}</td>
+          <td
+            data-sort={repo.conda}
+            class:list={{ bad: repo.conda_behind }}
+            title={repo.conda_behind && `behind since ${repo.conda_behind}`}
+          >
+            {repo.conda}
+            {repo.conda_behind && <span class="visually-hidden">(behind PyPI)</span>}
+          </td>
+          <td data-sort={repo.pypi?.date} title={repo.pypi?.date}>
+            {repo.pypi && age(repo.pypi.date, today)}
+          </td>
+          <td class="num" data-sort={repo.unreleased}>
+            {repo.unreleased ? <a href={repo.compare_url}>{repo.unreleased}</a> : repo.unreleased}
+          </td>
+          <td class="num" data-sort={repo.recent}>
+            {repo.recent}
+          </td>
+          <td data-sort={repo.merged} title={repo.merged}>
+            {repo.merged && age(repo.merged, today)}
+          </td>
+          <td class="num" data-sort={repo.pulls}>
+            <a href={`${repo.url}/pulls`}>{repo.pulls}</a>
+          </td>
+          <td class="num" data-sort={repo.issues}>
+            <a href={`${repo.url}/issues`}>{repo.issues}</a>
+          </td>
+          <td data-sort={repo.ci} class:list={{ good: repo.ci === "success", bad: CI[repo.ci ?? ""] === "failing" }}>
+            {repo.ci && (CI[repo.ci] ?? repo.ci)}
+          </td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+</div>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>("thead button")) {
+    button.addEventListener("click", () => {
+      const heading = button.closest("th")!;
+      const body = heading.closest("table")!.tBodies[0];
+      const up = heading.ariaSort !== "ascending";
+      for (const other of heading.parentElement!.children) other.removeAttribute("aria-sort");
+      heading.ariaSort = up ? "ascending" : "descending";
+      const key = (row: HTMLTableRowElement) => row.cells[heading.cellIndex].dataset.sort ?? "";
+      const rows = [...body.rows].sort((a, b) => {
+        const [x, y] = [key(a), key(b)];
+        if (!x || !y) return Number(!x) - Number(!y); // empty cells last, either way
+        return (up ? 1 : -1) * x.localeCompare(y, undefined, { numeric: true });
+      });
+      body.append(...rows);
+    });
+  }
+</script>
+
+<style>
+  .scroll {
+    position: relative; /* keeps the hidden labels inside */
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+  }
+  th,
+  td {
+    padding: 0.4rem 0.75rem;
+    text-align: start;
+    white-space: nowrap;
+  }
+  thead {
+    background: var(--surface);
+  }
+  tbody tr {
+    border-top: 1px solid var(--border);
+  }
+  tbody tr:hover {
+    background: var(--surface);
+  }
+  .num {
+    text-align: end;
+  }
+  button {
+    all: unset;
+    cursor: pointer;
+  }
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  [aria-sort="ascending"] button::after {
+    content: " ↑";
+  }
+  [aria-sort="descending"] button::after {
+    content: " ↓";
+  }
+  .good {
+    color: var(--good);
+  }
+  .bad {
+    color: var(--bad);
+  }
+</style>

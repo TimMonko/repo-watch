@@ -1,7 +1,8 @@
 ---
-// One org: what needs attention.
+// One org: what needs attention, and every repo.
 import { getCollection } from "astro:content";
 import Attention from "../../components/Attention.astro";
+import RepoTable from "../../components/RepoTable.astro";
 import Summary from "../../components/Summary.astro";
 import Base from "../../layouts/Base.astro";
 import { backlogOf, sectionsOf } from "../../lib/watch";
@@ -36,8 +37,11 @@ const backlog = backlogOf(repos);
   ))}
   {backlog.length > 0 && <Attention title="Backlog repos" items={backlog} today={today} open={false} />}
 
+  <h2 class="all">All repos</h2>
+  <RepoTable repos={repos} today={today} />
   <p class="muted">
-    <a href="data.json">Download the data</a>
+    By status, then by pull requests merged in the last 90 days. Unreleased counts commits since the newest stable tag.
+    Neither counts bots. <a href="data.json">Download the data</a>
   </p>
 </Base>
 
@@ -58,5 +62,8 @@ const backlog = backlogOf(repos);
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 0 1rem;
+  }
+  .all {
+    margin: 2.5rem 0 0.75rem;
   }
 </style>
