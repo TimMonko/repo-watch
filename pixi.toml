@@ -11,3 +11,11 @@ packaging = ">=24"
 pytest = ">=8"
 ruff = ">=0.17.8,<0.18"
 prek = ">=0.6.1,<0.7"
+
+[tasks]
+# npm ci installs exactly package-lock.json. To add or update a package:
+# `pixi run npm install <package>`, and commit both files.
+install = { cmd = "npm ci", inputs = ["package.json", "package-lock.json"], outputs = ["node_modules/.package-lock.json"], description = "Install Astro and the other npm packages" }
+format = { cmd = "ruff check --fix . && ruff format . && npx eslint --fix . && npx prettier --write .", depends-on = ["install"], description = "Fix and format the code" }
+lint = { cmd = "prek run --all-files", depends-on = ["install"], description = "Every hook in prek.toml on every file, as CI runs it" }
+hooks = { cmd = "prek install --scope repo", depends-on = ["install"], description = "Run the prek hooks on each commit (once per clone)" }
