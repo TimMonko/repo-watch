@@ -20,3 +20,10 @@ You need pixi, and a signed-in `gh` (or `GITHUB_TOKEN`).
 
 `pixi run python scripts/collect.py --today 2027-01-12` collects as if on
 that date, to see what the weeks before a release look like.
+
+## Good to know
+
+Only public data is read, and any failed request stops the run, so the last
+good site stays up. GitHub pauses scheduled workflows in a public repository
+after 60 days without activity: if "Updated" is old, re-enable it in the
+Actions tab.
