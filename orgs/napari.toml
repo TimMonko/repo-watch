@@ -1,0 +1,20 @@
+#:schema ./schema.json
+
+org = "napari"
+status_from = "napari/docs/docs/developers/repositories.md"
+only_count = ["napari"] # too many issues to list one by one
+
+[releases]
+before_milestone_of = "napari"
+days_before = 14
+
+[waiting]
+maintainers_from = "napari/docs/docs/community/team.md"
+
+# These PyPI pages don't link to their repository here.
+[pypi_names]
+midi-app-controller = "midi-app-controller"
+update-checker = "napari-update-checker"
+
+[links]
+"PR triage board" = "https://github.com/orgs/napari/projects/35"

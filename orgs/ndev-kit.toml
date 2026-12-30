@@ -1,0 +1,12 @@
+#:schema ./schema.json
+
+org = "ndev-kit"
+
+[releases]
+accepts_newest = ["napari-ndev"]
+
+[conda-forge]
+flag = false # most packages are not there yet
+
+[waiting]
+maintainers = ["TimMonko"]

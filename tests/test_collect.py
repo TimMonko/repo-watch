@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import tomllib
 from pathlib import Path
 
 import collect as rw
@@ -201,6 +202,11 @@ def test_settings_match_the_schema_and_reject_typos():
     for bad in ({}, {"org": "o", "typo": 1}, {"org": "o", "waiting": {"typo": 1}}):
         with pytest.raises(ValueError):
             rw.settings(bad)
+
+
+@pytest.mark.parametrize("path", sorted(ROOT.glob("orgs/*.toml")), ids=lambda p: p.stem)
+def test_every_org_file_is_valid(path):
+    assert rw.settings(tomllib.loads(path.read_text(encoding="utf-8")))["org"]
 
 
 def test_approved_since():
