@@ -1,0 +1,12 @@
+# pixi, npm
+.pixi/
+node_modules/
+# pixi run collect
+data/
+# pixi run build, dev, check
+dist/
+.astro/
+# pixi run test, format
+__pycache__/
+.pytest_cache/
+.ruff_cache/

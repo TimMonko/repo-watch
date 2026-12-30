@@ -1,0 +1,13 @@
+[workspace]
+name = "repo-watch"
+description = "What needs maintaining, or was forgotten, across a GitHub org"
+channels = ["conda-forge"]
+platforms = ["win-64", "linux-64", "osx-arm64"]
+
+[dependencies]
+nodejs = ">=22.23.4"
+python = "3.13.*"
+packaging = ">=24"
+pytest = ">=8"
+ruff = ">=0.17.8,<0.18"
+prek = ">=0.6.1,<0.7"
